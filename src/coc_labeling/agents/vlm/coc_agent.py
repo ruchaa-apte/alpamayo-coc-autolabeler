@@ -16,12 +16,18 @@
 from __future__ import annotations
 
 import copy
+import importlib
 import json
 import logging
+import os
 import re
 from typing import Any, Dict
 
-import coc_labeling.prompts.vlm.coc as prompt
+# Prompt module is selectable via COC_PROMPT_MODULE (e.g. "coc_offroad").
+# Unset -> the on-road default "coc", so existing runs are unchanged.
+prompt = importlib.import_module(
+    f"coc_labeling.prompts.vlm.{os.environ.get('COC_PROMPT_MODULE', 'coc')}"
+)
 import coc_labeling.prompts.vlm.coc_repair_lateral as repair_prompt
 from coc_labeling.model_clients.timeout import TIMEOUT_MAX
 from coc_labeling.model_clients.vlm_wrapper import VLMWrapper

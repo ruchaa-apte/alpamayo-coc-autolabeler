@@ -2,9 +2,10 @@
 """TartanDrive 2.0 data loader for Alpamayo 1.5 inference.
 
 Reads directly from the KITTI-format on-disk layout:
-    <runs_root>/<clip_id>/gps_odom/odometry.npy   (N,13) float64 at ~50Hz
-    <runs_root>/<clip_id>/gps_odom/timestamps.txt  N rows, Unix seconds
-    <runs_root>/<clip_id>/image_left_color/<idx:06d>.png  at 10 Hz
+    <runs_root>/<clip_id>/gps_odom/odometry.npy          (N,13) float64 at ~50Hz
+    <runs_root>/<clip_id>/gps_odom/timestamps.txt         N rows, Unix seconds
+    <runs_root>/<clip_id>/image_left_color/<idx:06d>.png  at ~10 Hz
+    <runs_root>/<clip_id>/image_left_color/timestamps.txt  M rows, Unix seconds
 
 Returns the same dict format as alpamayo_r1.load_physical_aiavdataset so
 the inference call in eval_ootb_td2.py is identical to the on-road path.
@@ -13,6 +14,11 @@ Frame convention (matches Alpamayo exactly):
     xyz_local = R_t0^{-1} @ (xyz_world - xyz_t0)
     History = 16 steps @10Hz ending at t0
     Future  = 64 steps @10Hz after t0  <- used as GT for metrics
+
+Camera-GPS alignment: uses image timestamps.txt (if present) to select the
+nearest actual frame for each desired GPS clip time, correcting for dropped
+frames and clock offsets. Falls back to integer-division if timestamps.txt
+is absent (old behaviour).
 """
 from __future__ import annotations
 
@@ -31,13 +37,17 @@ STEP_US = 100_000          # 10 Hz in microseconds
 FRONT_WIDE_CAM_IDX = 1     # camera_name_to_index["camera_front_wide_120fov"]
 
 
-def _load_egomotion(run_dir: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _load_egomotion(
+    run_dir: Path,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
     """Load gps_odom and rebase to clip-relative microseconds.
 
     Returns:
-        ts_us:  (N,) int64  — microseconds from first sample
-        xyz:    (N, 3) float64 — position rebased to local origin (meters)
-        quat:   (N, 4) float64 — quaternion [qx, qy, qz, qw]
+        ts_us:        (N,) int64   — microseconds from first GPS sample
+        xyz:          (N, 3) float64 — position rebased to local origin (meters)
+        quat:         (N, 4) float64 — quaternion [qx, qy, qz, qw]
+        gps_t0_unix:  float — Unix epoch seconds of the first GPS sample
+                      (used to align image timestamps to the GPS clock)
     """
     odom = np.load(run_dir / "gps_odom" / "odometry.npy", allow_pickle=True).astype(np.float64)
     ts_s = np.loadtxt(run_dir / "gps_odom" / "timestamps.txt", dtype=np.float64)
@@ -45,7 +55,8 @@ def _load_egomotion(run_dir: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     n = min(len(odom), len(ts_s))
     odom, ts_s = odom[:n], ts_s[:n]
 
-    ts_us = np.round((ts_s - ts_s[0]) * 1e6).astype(np.int64)
+    gps_t0_unix = float(ts_s[0])
+    ts_us = np.round((ts_s - gps_t0_unix) * 1e6).astype(np.int64)
     xyz = odom[:, :3] - odom[0, :3]   # rebase to local origin
     quat = odom[:, 3:7]               # qx, qy, qz, qw
 
@@ -55,7 +66,46 @@ def _load_egomotion(run_dir: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     keep = np.concatenate(([True], np.diff(ts_us) > 0))
     ts_us, xyz, quat = ts_us[keep], xyz[keep], quat[keep]
 
-    return ts_us, xyz, quat
+    return ts_us, xyz, quat, gps_t0_unix
+
+
+def _load_image_timestamps(img_dir: Path, gps_t0_unix: float) -> np.ndarray | None:
+    """Load image capture times as GPS-clock-relative microseconds.
+
+    Returns (M,) int64 array where entry i is the capture time of frame
+    i.png relative to the GPS clock origin, or None if timestamps.txt is
+    absent (caller should fall back to integer-division).
+    """
+    ts_path = img_dir / "timestamps.txt"
+    if not ts_path.exists():
+        return None
+    img_ts_unix = np.loadtxt(ts_path, dtype=np.float64)
+    return np.round((img_ts_unix - gps_t0_unix) * 1e6).astype(np.int64)
+
+
+def _nearest_frame_indices(
+    img_ts_us: np.ndarray,
+    query_us: np.ndarray,
+    max_gap_us: int = 50_000,
+) -> np.ndarray:
+    """Return the index of the nearest image for each query GPS time.
+
+    Raises ValueError if any nearest image is more than max_gap_us away
+    (indicates a dropped frame at or adjacent to the query point).
+    """
+    # img_ts_us: (M,)  query_us: (Q,)
+    diffs = np.abs(img_ts_us[:, None] - query_us[None, :])   # (M, Q)
+    indices = np.argmin(diffs, axis=0)                         # (Q,)
+    gaps = diffs[indices, np.arange(len(query_us))]
+    bad = np.where(gaps > max_gap_us)[0]
+    if len(bad):
+        raise ValueError(
+            f"Image timestamp gap too large for queries at "
+            f"{query_us[bad] / 1e6}s: nearest frame is "
+            f"{gaps[bad] / 1e3}ms away (max allowed {max_gap_us / 1e3:.0f}ms). "
+            "Likely a dropped camera frame adjacent to this keyframe — skipping."
+        )
+    return indices
 
 
 def _interp_pose(
@@ -92,14 +142,23 @@ def clip_valid_range_us(clip_id: str, runs_root: str) -> tuple[int, int]:
     t0_max: enough future exists (FUTURE_STEPS forward at 10 Hz) and image frame in range
     """
     run_dir = Path(runs_root) / clip_id
-    ts_s = np.loadtxt(run_dir / "gps_odom" / "timestamps.txt", dtype=np.float64)
-    dur_us = int(round((ts_s[-1] - ts_s[0]) * 1e6))
-    n_imgs = len(list((run_dir / "image_left_color").glob("*.png")))
+    gps_ts_s = np.loadtxt(run_dir / "gps_odom" / "timestamps.txt", dtype=np.float64)
+    gps_t0_unix = float(gps_ts_s[0])
+    dur_us = int(round((gps_ts_s[-1] - gps_t0_unix) * 1e6))
+
+    img_dir = run_dir / "image_left_color"
+    img_ts_us = _load_image_timestamps(img_dir, gps_t0_unix)
+    if img_ts_us is not None:
+        # Last image that falls at least HISTORY_STEPS before clip end
+        last_img_us = int(img_ts_us[-1])
+    else:
+        n_imgs = len(list(img_dir.glob("*.png")))
+        last_img_us = (n_imgs - 1) * STEP_US
 
     t0_min = HISTORY_STEPS * STEP_US                  # 1.6s
     t0_max = min(
         dur_us - FUTURE_STEPS * STEP_US,              # enough future trajectory
-        (n_imgs - 1) * STEP_US,                       # last image frame
+        last_img_us,                                   # last image frame
     )
     return t0_min, t0_max
 
@@ -126,7 +185,7 @@ def load_td2_for_alpamayo(
         t0_us, clip_id
     """
     run_dir = Path(runs_root) / clip_id
-    ts_us, xyz, quat = _load_egomotion(run_dir)
+    ts_us, xyz, quat, gps_t0_unix = _load_egomotion(run_dir)
 
     # --- trajectory timestamps ---
     # History: [t0 - 1.5s, t0 - 1.4s, ..., t0]  (16 points ending at t0)
@@ -150,16 +209,32 @@ def load_td2_for_alpamayo(
             f"but clip ends at {ts_us[-1]}us"
         )
 
-    # Reject keyframes where the raw GPS has a position jump > 30m in 0.1s window
-    # (physically impossible — flags GPS fix loss / UTM-zone glitch in the ground truth)
+    # Reject keyframes with bad GPS in the history+future window.
+    # Two checks:
+    #   1. Position jump > 1.0m per sample at ~50Hz = > 50 m/s (GPS fix loss)
+    #   2. Mean speed < 0.3 m/s (near-stationary) → curvature = yaw_rate/speed → ∞
+    #      in the unicycle kinematic model, causing Stage-2 loss spikes of ~10¹¹
     window_mask = (ts_us >= hist_ts[0]) & (ts_us <= fut_ts[-1])
+    window_ts  = ts_us[window_mask].astype(np.float64)
     window_xyz = xyz[window_mask]
     if len(window_xyz) > 1:
-        max_step = float(np.linalg.norm(np.diff(window_xyz, axis=0), axis=1).max())
-        if max_step > 30.0:
+        steps = np.linalg.norm(np.diff(window_xyz, axis=0), axis=1)
+        dts   = np.diff(window_ts) / 1e6  # seconds
+        speeds = steps / np.maximum(dts, 1e-6)
+
+        max_step = float(steps.max())
+        if max_step > 1.0:
             raise ValueError(
-                f"{clip_id}: GPS position jump of {max_step:.0f}m detected in "
-                f"[{hist_ts[0]/1e6:.1f}s, {fut_ts[-1]/1e6:.1f}s] — corrupted GT, skipping"
+                f"{clip_id}: GPS position jump of {max_step:.2f}m/sample detected in "
+                f"[{hist_ts[0]/1e6:.1f}s, {fut_ts[-1]/1e6:.1f}s] — likely GPS glitch, skipping"
+            )
+
+        mean_speed = float(speeds.mean())
+        if mean_speed < 0.3:
+            raise ValueError(
+                f"{clip_id}: mean speed {mean_speed:.3f} m/s in "
+                f"[{hist_ts[0]/1e6:.1f}s, {fut_ts[-1]/1e6:.1f}s] — near-stationary, "
+                f"curvature undefined, skipping"
             )
 
     hist_xyz, hist_rot = _interp_pose(ts_us, xyz, quat, hist_ts)
@@ -179,14 +254,20 @@ def load_td2_for_alpamayo(
         [t0_us - 3 * STEP_US, t0_us - 2 * STEP_US, t0_us - STEP_US, t0_us],
         dtype=np.int64,
     )
-    frame_indices = img_ts // STEP_US   # direct mapping: images are at STEP_US intervals
 
     img_dir = run_dir / "image_left_color"
-    n_imgs = len(list(img_dir.glob("*.png")))
-    if frame_indices[0] < 0 or frame_indices[-1] >= n_imgs:
-        raise ValueError(
-            f"{clip_id}: frame indices {frame_indices} out of range [0, {n_imgs})"
-        )
+    img_ts_us = _load_image_timestamps(img_dir, gps_t0_unix)
+    if img_ts_us is not None:
+        # Use actual capture timestamps — corrects for dropped frames and clock offset
+        frame_indices = _nearest_frame_indices(img_ts_us, img_ts)
+    else:
+        # Fallback: assume uniform 10 Hz starting at GPS t=0
+        frame_indices = img_ts // STEP_US
+        n_imgs = len(list(img_dir.glob("*.png")))
+        if frame_indices[0] < 0 or frame_indices[-1] >= n_imgs:
+            raise ValueError(
+                f"{clip_id}: frame indices {frame_indices} out of range [0, {n_imgs})"
+            )
 
     frames = _load_frames(img_dir, frame_indices)           # (4, H, W, 3)
     frames_t = rearrange(

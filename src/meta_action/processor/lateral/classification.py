@@ -17,7 +17,14 @@ from typing import Optional
 
 import pandas as pd
 
-from meta_action.processor.common import Action, MaxThreshold, MinThreshold
+from meta_action.processor.common import OFFROAD, Action, MaxThreshold, MinThreshold
+
+# Label cutoffs. Off-road raises mild/sharp steer to suppress terrain-jitter
+# false turns (turn rate is rad/meter; see scripts/_offroad_threshold_probe).
+_TURN_MILD = 0.05 if OFFROAD else 0.0015
+_TURN_SHARP = 0.15 if OFFROAD else 0.05  # dataset-wide p96 (55 runs)
+_HEAD_MILD = 0.1 if OFFROAD else 0.015
+_HEAD_SHARP = 0.6 if OFFROAD else 0.2
 
 
 class ReverseRight(Action):
@@ -51,8 +58,8 @@ class SteerRight(Action):
 
     # config
     THRESHOLDS = [
-        MaxThreshold("average_turn_rate_rad_per_m", -0.0015),
-        MaxThreshold("total_heading_change_rad", -0.015),
+        MaxThreshold("average_turn_rate_rad_per_m", -_TURN_MILD),
+        MaxThreshold("total_heading_change_rad", -_HEAD_MILD),
     ]
 
     TAG = "SteerRight"
@@ -63,8 +70,8 @@ class SteerLeft(Action):
 
     # config
     THRESHOLDS = [
-        MinThreshold("average_turn_rate_rad_per_m", 0.0015),
-        MinThreshold("total_heading_change_rad", 0.015),
+        MinThreshold("average_turn_rate_rad_per_m", _TURN_MILD),
+        MinThreshold("total_heading_change_rad", _HEAD_MILD),
     ]
 
     TAG = "SteerLeft"
@@ -75,8 +82,8 @@ class SharpSteerRight(Action):
 
     # config
     THRESHOLDS = [
-        MaxThreshold("average_turn_rate_rad_per_m", -0.05),
-        MaxThreshold("total_heading_change_rad", -0.2),
+        MaxThreshold("average_turn_rate_rad_per_m", -_TURN_SHARP),
+        MaxThreshold("total_heading_change_rad", -_HEAD_SHARP),
     ]
 
     TAG = "SharpSteerRight"
@@ -87,8 +94,8 @@ class SharpSteerLeft(Action):
 
     # config
     THRESHOLDS = [
-        MinThreshold("average_turn_rate_rad_per_m", 0.05),
-        MinThreshold("total_heading_change_rad", 0.2),
+        MinThreshold("average_turn_rate_rad_per_m", _TURN_SHARP),
+        MinThreshold("total_heading_change_rad", _HEAD_SHARP),
     ]
 
     TAG = "SharpSteerLeft"

@@ -32,7 +32,8 @@ segment_config_path: null # JSON from keyframe_auto_select.py, for example: ./ex
 segment_list_parquet_file: null # Optional parquet segment list alternative, for example: ./experiments/segments.parquet
 
 # Data roots used by loaders
-cache_dir: null # Trajdata cache for parquet files, for example: /path/to/trajdata_cache
-data_dir: null # Parquet clip data, for example: /path/to/physical_ai_data
-video_dir: null # Camera videos root, for example: /path/to/physical_ai_data
-meta_action_dir: null # Meta-action outputs, for example: /path/to/meta_action/final_outputs
+# In-container absolute paths (repo bind-mounted at /workspace/coc_auto_labeling).
+cache_dir: /workspace/coc_auto_labeling/data/trajdata_cache # Trajdata cache for parquet files
+data_dir: /workspace/coc_auto_labeling/data/physical_ai_data # Parquet clip data (labels/egomotion/*.zip)
+video_dir: /workspace/coc_auto_labeling/data/extracted_pai_videos # Camera videos root (has camera/ subfolder)
+meta_action_dir: /workspace/coc_auto_labeling/data/meta_action/resultdir/final_outputs # Meta-action outputs

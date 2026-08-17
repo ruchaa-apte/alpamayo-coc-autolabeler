@@ -13,15 +13,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from meta_action.processor.common import Threshold
+from meta_action.processor.common import OFFROAD, Threshold
+
+# Off-road speed signal is noisy, so derived accel jitters; raise the low/high
+# accel cutoffs (see scripts/_offroad_threshold_probe). Speed band unchanged.
+_ACC_LOW = 0.5 if OFFROAD else 0.1
+_ACC_HIGH = 2.5 if OFFROAD else 1.25  # dataset-wide ~p97 (55 runs)
 
 LONGITUDINAL_SEGMENTATION_THRESHOLDS = [
     Threshold("agent_speed_along_heading", 0.3),
     Threshold("agent_speed_along_heading", -0.3),
-    Threshold("agent_acceleration", 0.1),  # low acceleration
-    Threshold("agent_acceleration", -0.1),  # low  deceleration
-    Threshold("agent_acceleration", 1.25),  # high acceleration
-    Threshold("agent_acceleration", -1.25),  # high deceleration
+    Threshold("agent_acceleration", _ACC_LOW),  # low acceleration
+    Threshold("agent_acceleration", -_ACC_LOW),  # low  deceleration
+    Threshold("agent_acceleration", _ACC_HIGH),  # high acceleration
+    Threshold("agent_acceleration", -_ACC_HIGH),  # high deceleration
 ]
 
 

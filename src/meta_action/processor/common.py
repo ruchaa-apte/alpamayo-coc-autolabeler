@@ -13,9 +13,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 from typing import Any
 
 import pandas as pd
+
+# Meta-action threshold profile. Default "onroad" preserves the released PAI
+# behavior; set COC_META_PROFILE=offroad for low-speed/unstructured terrain
+# (e.g. TartanDrive), where rad/m turn-rate and noisy accel need higher cutoffs.
+META_PROFILE = os.environ.get("COC_META_PROFILE", "onroad").lower()
+OFFROAD = META_PROFILE == "offroad"
 
 
 class Threshold:

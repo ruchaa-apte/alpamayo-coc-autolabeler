@@ -17,7 +17,12 @@ from typing import Optional
 
 import pandas as pd
 
-from meta_action.processor.common import Action, MaxThreshold, MinThreshold
+from meta_action.processor.common import OFFROAD, Action, MaxThreshold, MinThreshold
+
+# Accel cutoffs. Off-road raises gentle/strong to absorb terrain-induced speed
+# jitter (see scripts/_offroad_threshold_probe). delta_velocity gate unchanged.
+_ACC_GENTLE = 0.5 if OFFROAD else 0.15
+_ACC_STRONG = 2.5 if OFFROAD else 1.4  # dataset-wide ~p97 (55 runs)
 
 
 class GentleAcceleration(Action):
@@ -25,8 +30,8 @@ class GentleAcceleration(Action):
 
     # config
     THRESHOLDS = [
-        MinThreshold("average_acceleration", 0.15),
-        MaxThreshold("average_acceleration", 1.4),
+        MinThreshold("average_acceleration", _ACC_GENTLE),
+        MaxThreshold("average_acceleration", _ACC_STRONG),
         MinThreshold("delta_velocity", 0.8),
     ]
 
@@ -38,7 +43,7 @@ class StrongAcceleration(Action):
 
     # config
     THRESHOLDS = [
-        MinThreshold("average_acceleration", 1.4),
+        MinThreshold("average_acceleration", _ACC_STRONG),
         MinThreshold("delta_velocity", 0.8),
     ]
 
@@ -50,8 +55,8 @@ class GentleDeceleration(Action):
 
     # config
     THRESHOLDS = [
-        MaxThreshold("average_acceleration", -0.15),
-        MinThreshold("average_acceleration", -1.4),
+        MaxThreshold("average_acceleration", -_ACC_GENTLE),
+        MinThreshold("average_acceleration", -_ACC_STRONG),
         MaxThreshold("delta_velocity", -0.8),
     ]
 
@@ -63,7 +68,7 @@ class StrongDeceleration(Action):
 
     # config
     THRESHOLDS = [
-        MaxThreshold("average_acceleration", -1.4),
+        MaxThreshold("average_acceleration", -_ACC_STRONG),
         MaxThreshold("delta_velocity", -0.8),
     ]
 

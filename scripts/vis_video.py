@@ -1040,7 +1040,7 @@ def process_clip(
         video_path = os.path.join(
             video_root,
             clip_id[:4],  # only take the first 4 letters as the data folder
-            clip_id.split("_")[0],
+            clip_id,  # full clip id (PAI UUIDs have no underscore; off-road ids do)
             "recordings/**/camera_front_wide_120fov.mp4",
         )
 

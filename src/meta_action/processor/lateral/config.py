@@ -13,14 +13,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from meta_action.processor.common import Threshold
+from meta_action.processor.common import OFFROAD, Threshold
+
+# Turn rate is rad/METER; at low off-road speed it inflates from terrain heading
+# jitter, so off-road cutoffs are ~30x higher (see scripts/_offroad_threshold_probe).
+_STEER = 0.05 if OFFROAD else 0.001
+_SHARP = 0.15 if OFFROAD else 0.05  # dataset-wide p96 (55 runs); 0.25 was too conservative
 
 LATERAL_SEGMENTATION_THRESHOLDS = [
     Threshold("agent_velocity_along_heading", -0.1),  # Reverse
-    Threshold("agent_heading_change_rate", 0.001),  # Steer Left
-    Threshold("agent_heading_change_rate", -0.001),  # Steer Right
-    Threshold("agent_heading_change_rate", 0.05),  # Sharp Left
-    Threshold("agent_heading_change_rate", -0.05),  # Sharp Right
+    Threshold("agent_heading_change_rate", _STEER),  # Steer Left
+    Threshold("agent_heading_change_rate", -_STEER),  # Steer Right
+    Threshold("agent_heading_change_rate", _SHARP),  # Sharp Left
+    Threshold("agent_heading_change_rate", -_SHARP),  # Sharp Right
 ]
 
 

@@ -13,6 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 
 # assume that clips have at least 17.5s, even though the majority
 # of the clips have 20s, this can help avoid some clips without
@@ -38,7 +39,9 @@ SCENE_LEN = int(END_TS / DELTA_TIMESTAMP)
 
 ### visualization
 PANO_VIDEO = False  # whether to use pano video
-VIS_FPS = 30.0
+# Source camera fps for visualization. Default 30 (PAI); set COC_VIS_FPS=10 for
+# off-road TartanDrive videos. All vis time<->frame math uses this consistently.
+VIS_FPS = float(os.environ.get("COC_VIS_FPS", "30.0"))
 NUM_FRAMES_VIS = int(END_TS * VIS_FPS)
 
 META_ACTION2TEXT = {
